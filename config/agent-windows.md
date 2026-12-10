@@ -1,6 +1,6 @@
-# Agent Windows — configuration (non démontrée sur ce poste : pas de VM Windows)
+# Agent Windows : configuration (non démontrée sur ce poste, faute de VM Windows)
 
-Khady Diouf — 420-SUR-OS. À appliquer sur l'agent Windows fourni par le laboratoire.
+Khady Diouf, 420-SUR-OS. À appliquer sur l'agent Windows fourni par le laboratoire.
 
 ## 1. Installer Sysmon (PowerShell administrateur)
 ```powershell
