@@ -28,7 +28,7 @@ La chasse aux menaces consiste à **rechercher activement un adversaire déjà p
 | `khady-diouf` | Agent Linux (cible) | Ubuntu 24.04, agent Wazuh 4.14.11, ID 001, IP 172.22.0.5 ; utilisatrice `khady` |
 | `attaquant` | Machine de l'attaquant | Ubuntu 24.04, IP 172.22.0.6, outil `sshpass` |
 
-Toutes les machines sont des conteneurs Docker sur un réseau isolé. Aucune attaque n'a visé le réseau du collège ni Internet.
+Toutes les machines sont des conteneurs Docker sur un réseau isolé. Sur le serveur, l'invite du shell est `bash-5.2#` : le conteneur Wazuh ne définit pas d'invite personnalisée. Aucune attaque n'a visé le réseau du collège ni Internet.
 
 **Parcours d'un événement dans Wazuh :**
 ```
@@ -69,7 +69,7 @@ Par défaut, l'agent Ubuntu 24.04 ne lit que `journald`. On ajoute `auth.log` et
 </agent_config>
 ```
 ```
-root@wazuh.manager:~# /var/ossec/bin/verify-agent-conf
+bash-5.2# /var/ossec/bin/verify-agent-conf
 verify-agent-conf: Verifying [etc/shared/default/agent.conf]
 verify-agent-conf: OK
 ```
@@ -99,10 +99,10 @@ tail -4 /var/log/auth.log
 **Sortie :**
 ```
 uid=1002(support-tmp) gid=1002(support-tmp) groups=1002(support-tmp)
-2026-12-10T16:51:59.302047+00:00 khady-diouf sshd[3480]: Connection closed by authenticating user khady 172.22.0.6 port 33578 [preauth]
-2026-12-10T16:52:00.439482+00:00 khady-diouf useradd[3494]: new group: name=support-tmp, GID=1002
-2026-12-10T16:52:00.439569+00:00 khady-diouf useradd[3494]: new user: name=support-tmp, UID=1002, GID=1002, home=/home/support-tmp, shell=/bin/sh, from=none
-2026-12-10T16:52:00.504083+00:00 khady-diouf chpasswd[3503]: pam_unix(chpasswd:chauthtok): password changed for support-tmp
+2026-12-10T20:38:18.765810+00:00 khady-diouf sshd[7757]: Connection closed by authenticating user khady 172.22.0.6 port 40870 [preauth]
+2026-12-10T20:40:36.597257+00:00 khady-diouf useradd[7784]: new group: name=support-tmp, GID=1002
+2026-12-10T20:40:36.597498+00:00 khady-diouf useradd[7784]: new user: name=support-tmp, UID=1002, GID=1002, home=/home/support-tmp, shell=/bin/sh, from=/dev/pts/0
+2026-12-10T20:40:36.671917+00:00 khady-diouf chpasswd[7793]: pam_unix(chpasswd:chauthtok): password changed for support-tmp
 ```
 ![Création de compte](captures/theme01/02-creation-compte.png)
 
@@ -246,7 +246,7 @@ grep -A7 'id="5902"' /var/ossec/ruleset/rules/0020-syslog_rules.xml
 # Atomic Red Team T1136.001-1 : Create a user account on a Linux system
 useradd -M -N -r -s /bin/bash -c evil_account evil_user && grep evil_user /etc/passwd
 # Atomic Red Team T1548.003-1 : Sudo usage (exécuté par l'utilisatrice khady)
-su khady -c 'echo <mot_de_passe_khady> | sudo -S -p "" cat /etc/sudoers | grep -v ^# | grep -v ^$'
+su khady -c 'echo Khady2026! | sudo -S -p "" cat /etc/sudoers | grep -v ^# | grep -v ^$'   # mot de passe du compte de laboratoire
 ```
 **Sortie :**
 ```
@@ -337,7 +337,7 @@ su khady -c 'cp /tmp/piece_jointe.bin ~/Telechargements/facture_decembre.exe && 
 **Sortie :**
 ```
 total 4
--rw-rw-r-- 1 khady khady 68 Dec 10 16:58 facture_decembre.exe
+-rw-rw-r-- 1 khady khady 68 Dec 10 20:49 facture_decembre.exe
 44d88612fea8a8f36de82e1278abb02f  /home/khady/Telechargements/facture_decembre.exe
 ```
 ![Téléchargement de la pièce jointe](captures/theme04/01-telechargement-ioc.png)
@@ -430,7 +430,15 @@ total 4
 	mitre.tactic: '['Credential Access']'
 **Alert to be generated.
 ```
-![Test avec wazuh-logtest](captures/theme05/02-wazuh-logtest.png)
+![Test avec wazuh-logtest : 5e ligne, règle 100501](captures/theme05/02-wazuh-logtest-part4.png)
+
+<details><summary>Sortie complète de wazuh-logtest (lignes 1 à 4)</summary>
+
+![Partie 1](captures/theme05/02-wazuh-logtest-part1.png)
+![Partie 2](captures/theme05/02-wazuh-logtest-part2.png)
+![Partie 3](captures/theme05/02-wazuh-logtest-part3.png)
+
+</details>
 
 **Explication :** les lignes 1 à 4 donnent 100500 (niveau 5). La 5e atteint le seuil, et la corrélation 100501 (niveau 12) se déclenche. La règle est **validée avant la production**, sans attaque réelle.
 
@@ -443,7 +451,15 @@ Les mêmes 5 lignes, mais depuis `172.22.0.50` (le serveur de supervision) :
 	description: 'Thème 5 — Échecs SSH répétés du serveur de supervision (faux positif connu, à corriger)'
 **Alert to be generated.
 ```
-![Faux positif](captures/theme05/03-faux-positif-logtest.png)
+![Faux positif : 5e ligne, règle 100502](captures/theme05/03-faux-positif-logtest-part4.png)
+
+<details><summary>Sortie complète de wazuh-logtest (lignes 1 à 4)</summary>
+
+![Partie 1](captures/theme05/03-faux-positif-logtest-part1.png)
+![Partie 2](captures/theme05/03-faux-positif-logtest-part2.png)
+![Partie 3](captures/theme05/03-faux-positif-logtest-part3.png)
+
+</details>
 
 **Explication :** on **abaisse** le niveau au lieu de le mettre à 0. L'événement reste tracé, mais il ne réveille pas l'analyste. Mettre `level="0"` créerait un **angle mort** : un attaquant qui prendrait le contrôle du serveur de supervision deviendrait invisible.
 
