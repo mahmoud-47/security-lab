@@ -1,10 +1,9 @@
 # Chasse aux menaces avec Wazuh : laboratoire, thèmes 1 à 5
 
-**Auteure :** Khady Diouf
-**Cours :** 420-SUR-OS Surveillance des réseaux, automne 2026
-**Date de réalisation :** 10 décembre 2026
+Khady Diouf, 420-SUR-OS Surveillance des réseaux, automne 2026
+Laboratoire réalisé le 10 décembre 2026
 
-La chasse aux menaces consiste à **rechercher activement un adversaire déjà présent**, plutôt que d'attendre qu'une alerte se déclenche. Ce dépôt présente cinq capacités de chasse de Wazuh. Pour chacune, on trouve la configuration réalisée, les commandes exécutées avec leur sortie réelle, les captures d'écran et l'analyse des résultats.
+Faire de la chasse aux menaces, c'est partir du principe qu'un attaquant est peut-être déjà dans le réseau et aller le chercher, au lieu d'attendre qu'une alerte sonne. Dans ce laboratoire, j'ai testé cinq façons de le faire avec Wazuh. Pour chaque thème, je note ce que j'ai configuré, les commandes que j'ai lancées avec ce qu'elles ont affiché, mes captures d'écran et ce que j'en retiens.
 
 ---
 
@@ -22,15 +21,17 @@ La chasse aux menaces consiste à **rechercher activement un adversaire déjà p
 
 ## Environnement du laboratoire
 
-| Composant | Rôle | Détail |
+J'ai travaillé avec trois machines :
+
+| Machine | Rôle | Détails |
 |---|---|---|
-| `wazuh.manager` | Serveur Wazuh tout-en-un | Wazuh 4.14.11 : gestionnaire, indexeur et tableau de bord |
-| `khady-diouf` | Agent Linux (cible) | Ubuntu 24.04, agent Wazuh 4.14.11, ID 001, IP 172.22.0.5 ; utilisatrice `khady` |
-| `attaquant` | Machine de l'attaquant | Ubuntu 24.04, IP 172.22.0.6, outil `sshpass` |
+| `wazuh.manager` | Serveur Wazuh tout-en-un | Wazuh 4.14.11 (gestionnaire, indexeur et tableau de bord) |
+| `khady-diouf` | Agent Linux, la cible | Ubuntu 24.04, agent 4.14.11, ID 001, IP 172.22.0.5, avec un compte `khady` |
+| `attaquant` | Poste de l'attaquant | Ubuntu 24.04, IP 172.22.0.6, avec `sshpass` |
 
-Toutes les machines sont des conteneurs Docker reliés par un réseau isolé : aucune attaque n'a visé le réseau du collège ni Internet. Sur le serveur, l'invite du shell est `bash-5.2#`, car le conteneur Wazuh ne définit pas d'invite personnalisée.
+Ce sont des conteneurs Docker sur un réseau isolé, donc aucune attaque n'est sortie vers le réseau du collège ou vers Internet. Sur le serveur, l'invite affiche simplement `bash-5.2#` parce que le conteneur Wazuh n'en définit pas d'autre.
 
-**Parcours d'un événement dans Wazuh :**
+Voici le chemin que suit un événement, de l'agent jusqu'au tableau de bord :
 ```
 Agent khady-diouf                         Serveur Wazuh
  logcollector (auth.log, syslog)  ──1514/TCP──►  remoted ─► analysisd (décodeurs + règles)
@@ -40,7 +41,7 @@ Agent khady-diouf                         Serveur Wazuh
                                                   wazuh-indexer (OpenSearch) ─► tableau de bord
 ```
 
-L'agent est bien enregistré et actif :
+Avant de commencer, j'ai vérifié que l'agent était bien connecté :
 
 ![Agent khady-diouf actif](captures/00-agents.png)
 
@@ -48,14 +49,13 @@ L'agent est bien enregistré et actif :
 
 ## Thème 1 : Visibilité complète
 
-**Objectif :** montrer comment une activité suspecte sur un poste remonte jusqu'à une alerte, puis identifier les angles morts.
+Le but ici est de suivre une activité suspecte depuis le poste jusqu'à l'alerte, et de voir ce que Wazuh ne voit pas.
 
-**Hypothèse de chasse :** *Si l'attaquant utilise **T1110.001 (Password Guessing)** puis **T1136.001 (Create Local Account)**, alors nous devrions observer des échecs SSH répétés suivis d'une création de compte, dans `/var/log/auth.log` de l'agent.*
+> **Hypothèse :** si l'attaquant utilise T1110.001 (Password Guessing) puis T1136.001 (Create Local Account), alors nous devrions observer des échecs SSH répétés suivis d'une création de compte dans `/var/log/auth.log` de l'agent.
 
-### Étape 1 : Ajouter la source de journaux (configuration centralisée)
-**Machine :** serveur Wazuh, fichier `/var/ossec/etc/shared/default/agent.conf`
+### Étape 1 : Ajouter la bonne source de journaux
 
-Par défaut, l'agent Ubuntu 24.04 ne lit que `journald`. On lui ajoute `auth.log` et `syslog`. Ce fichier est **transmis automatiquement** à tous les agents du groupe `default`.
+Sur Ubuntu 24.04, l'agent ne lit que `journald` au départ. Il ne voyait donc pas `auth.log`, là où passent les connexions SSH et les créations de comptes. Je l'ai ajouté, avec `syslog`, dans la configuration centralisée du serveur (`/var/ossec/etc/shared/default/agent.conf`). Le serveur envoie ensuite ce fichier tout seul aux agents du groupe `default`.
 ```xml
 <agent_config os="Linux">
   <localfile>
@@ -73,14 +73,14 @@ bash-5.2# /var/ossec/bin/verify-agent-conf
 verify-agent-conf: Verifying [etc/shared/default/agent.conf]
 verify-agent-conf: OK
 ```
-**Explication :** `verify-agent-conf` vérifie la syntaxe avant le déploiement. Environ une minute plus tard, le journal de l'agent confirme que la nouvelle source est lue : `wazuh-logcollector: INFO: (1950): Analyzing file: '/var/log/auth.log'`.
+J'ai vérifié la syntaxe avec `verify-agent-conf` avant de l'appliquer. Une minute plus tard, le journal de l'agent indiquait `Analyzing file: '/var/log/auth.log'`, signe que la nouvelle source était prise en compte.
 
-### Étape 2 : Attaque par force brute SSH
-**Machine :** `attaquant`
+### Étape 2 : L'attaque par force brute
+
+Depuis la machine `attaquant`, j'ai essayé huit mots de passe au hasard sur le compte `khady` :
 ```bash
 for i in 1 2 3 4 5 6 7 8; do sshpass -p "mauvais$i" ssh -o StrictHostKeyChecking=no -o ConnectTimeout=3 khady@khady-diouf true; done
 ```
-**Sortie :**
 ```
 Permission denied, please try again.
 Permission denied, please try again.
@@ -88,15 +88,13 @@ Permission denied, please try again.
 ```
 ![Attaque SSH](captures/theme01/01-attaque-ssh.png)
 
-**Explication :** huit mots de passe erronés sont essayés en quelques secondes contre le compte `khady`, ce qui simule la technique T1110.001.
+### Étape 3 : Un compte pour rester dans la place
 
-### Étape 3 : Création d'un compte de persistance
-**Machine :** `khady-diouf`
+Un attaquant qui entre veut souvent garder un accès. Pour simuler ça, j'ai créé un compte `support-tmp` sur l'agent, puis regardé la fin de `auth.log` :
 ```bash
 useradd -m support-tmp && echo "support-tmp:P@ss123" | chpasswd && id support-tmp
 tail -4 /var/log/auth.log
 ```
-**Sortie :**
 ```
 uid=1002(support-tmp) gid=1002(support-tmp) groups=1002(support-tmp)
 2026-12-10T20:38:18.765810+00:00 khady-diouf sshd[7757]: Connection closed by authenticating user khady 172.22.0.6 port 40870 [preauth]
@@ -106,49 +104,51 @@ uid=1002(support-tmp) gid=1002(support-tmp) groups=1002(support-tmp)
 ```
 ![Création de compte](captures/theme01/02-creation-compte.png)
 
-**Explication :** `auth.log` contient à la fois les traces de l'attaque SSH (IP 172.22.0.6) et celles de la création du compte, soit exactement les traces annoncées par l'hypothèse.
+On voit dans le même fichier la dernière tentative SSH venue de 172.22.0.6 et la création du compte. Ce sont les traces que mon hypothèse annonçait.
 
-### Étape 4 : Vérification dans le tableau de bord
-**Où :** *Threat Hunting → Events*, requête `agent.name:khady-diouf and rule.id:(5763 or 5760 or 5902 or 5551)`
+### Étape 4 : Ce que montre le tableau de bord
+
+Dans *Threat Hunting → Events*, j'ai filtré avec `agent.name:khady-diouf and rule.id:(5763 or 5760 or 5902 or 5551)` :
 
 ![Alertes dans le tableau de bord](captures/theme01/03-alertes-dashboard.png)
 
-**Explication :** l'activité a déclenché quatre types d'alertes.
-
-| Règle | Niveau | Signification | ATT&CK |
+| Règle | Niveau | Ce qu'elle signale | ATT&CK |
 |---|---|---|---|
-| 5760 | 5 | Échec d'authentification sshd (×7) | T1110.001, T1021.004 |
-| 5551 | 10 | Échecs PAM multiples en peu de temps | T1110 |
-| 5763 | 10 | Force brute sshd | T1110 |
-| 5902 | 8 | Nouvel utilisateur ajouté | T1136 |
+| 5760 | 5 | Échec d'authentification SSH (7 fois) | T1110.001, T1021.004 |
+| 5551 | 10 | Plusieurs échecs PAM en peu de temps | T1110 |
+| 5763 | 10 | Force brute SSH | T1110 |
+| 5902 | 8 | Nouvel utilisateur | T1136 |
 
-**Conclusion :** l'hypothèse est **confirmée**. Sur un poste Windows, la même action déclencherait les règles 60122 / 60204 (échecs de connexion, événement 4625) et 60109 (compte créé, événement 4720). La configuration Windows est dans [`config/agent-windows.md`](config/agent-windows.md).
+L'hypothèse se vérifie. Sur Windows, la même chose aurait donné les règles 60122 et 60204 (événement 4625, connexion refusée) et 60109 (événement 4720, compte créé). Je n'avais pas de machine Windows, mais j'ai préparé sa configuration dans [`config/agent-windows.md`](config/agent-windows.md).
 
-### Angles morts, et comment les mesurer
-| Angle mort | Mesure |
+### Les angles morts
+
+Le plus parlant, c'est l'étape 1 : sans elle, Wazuh n'aurait vu aucun des échecs SSH. Voici les angles morts que j'ai relevés et comment on pourrait les mesurer :
+
+| Angle mort | Comment le mesurer |
 |---|---|
-| Source non collectée : sans l'étape 1, **aucun** échec SSH n'aurait été vu | Comparer les `<localfile>` de chaque agent à la liste des journaux attendus |
-| Agent arrêté par l'attaquant (règle 506, T1562.001) | Tableau *Endpoints* : agents déconnectés, alerte sur 506 |
-| Commandes lancées sans shell interactif (cron, scripts) | Comparer avec auditd (`execve`) |
-| Poste Windows non couvert dans ce laboratoire | Couverture = agents actifs / postes du parc |
+| Un journal qui n'est pas collecté | Comparer les `<localfile>` de chaque agent avec la liste des journaux qu'on devrait avoir |
+| Un agent arrêté par l'attaquant (règle 506, T1562.001) | Suivre les agents déconnectés dans *Endpoints* et alerter sur la règle 506 |
+| Des commandes lancées hors d'un shell interactif (cron, scripts) | Les recouper avec auditd (`execve`) |
+| Le poste Windows, absent de ce labo | Calculer la part du parc qui a un agent actif |
 
-**Gouvernance :** NIST SP 800-53 SI-4, AU-2, AU-12, RA-10 ; ISO/IEC 27001:2022 A.8.15, A.8.16.
+Contrôles liés : NIST SP 800-53 SI-4, AU-2, AU-12 et RA-10 ; ISO/IEC 27001:2022 A.8.15 et A.8.16.
 
 ---
 
 ## Thème 2 : Analyse et conservation des journaux
 
-**Objectif :** conserver **tous** les événements, même ceux qui ne déclenchent aucune alerte, et définir leur durée de conservation.
+Une chasse remonte souvent plusieurs semaines en arrière. Encore faut-il avoir gardé les journaux, y compris ceux qui n'ont jamais déclenché d'alerte.
 
-**Hypothèse de chasse :** *Si l'attaquant utilise **T1048 (Exfiltration Over Alternative Protocol)** avec un transfert manuel, alors nous devrions observer, dans les **archives**, un journal de transfert qui n'a déclenché aucune alerte.*
+> **Hypothèse :** si l'attaquant utilise T1048 (Exfiltration Over Alternative Protocol) avec un transfert manuel, alors nous devrions observer dans les archives une trace de ce transfert, même si aucune alerte n'a été levée.
 
 ### Étape 1 : Activer l'archivage
-**Machine :** serveur Wazuh
+
+Par défaut, Wazuh ne garde que les événements qui correspondent à une règle. Tout le reste est jeté. J'ai changé deux réglages sur le serveur :
 ```bash
 sed -n 2,7p /var/ossec/etc/ossec.conf
 grep -A1 'archives:' /etc/filebeat/filebeat.yml
 ```
-**Sortie :**
 ```
   <global>
     <jsonout_output>yes</jsonout_output>
@@ -161,15 +161,11 @@ grep -A1 'archives:' /etc/filebeat/filebeat.yml
 ```
 ![Configuration de l'archivage](captures/theme02/01-config-archives.png)
 
-**Explication :**
-- `logall_json` écrit **chaque** événement reçu dans `/var/ossec/logs/archives/archives.json`.
-- `archives: enabled: true` demande à Filebeat de les envoyer à l'indexeur, dans les index `wazuh-archives-4.x-AAAA.MM.JJ`.
-- Sans ces réglages, un événement qui ne correspond à aucune règle est **définitivement perdu**.
+Avec `logall_json`, chaque événement reçu est écrit dans `/var/ossec/logs/archives/archives.json`. Le réglage `archives: enabled: true` dit à Filebeat de les envoyer aussi à l'indexeur, dans des index `wazuh-archives-4.x-AAAA.MM.JJ`. J'ai ensuite créé le modèle d'index `wazuh-archives-*` dans *Dashboards Management → Index patterns* pour pouvoir y chercher.
 
-On crée ensuite le modèle d'index `wazuh-archives-*` (champ de temps `timestamp`) dans *Dashboards Management → Index patterns*.
+### Étape 2 : Combien de temps garder les journaux
 
-### Étape 2 : Politique de conservation (ISM)
-**Fichier :** [`config/ism-retention.json`](config/ism-retention.json), appliqué via l'API de l'indexeur
+Garder tout pour toujours n'est ni possible ni souhaitable. J'ai donc écrit une politique de cycle de vie pour l'indexeur ([`config/ism-retention.json`](config/ism-retention.json)) :
 ```bash
 curl -sk -u admin -X PUT "https://localhost:9200/_plugins/_ism/policies/retention-khady-diouf" \
      -H 'Content-Type: application/json' -d @ism-retention.json
@@ -180,52 +176,51 @@ s'applique automatiquement à : wazuh-alerts-*  et  wazuh-archives-*
 ```
 ![Politique de rétention](captures/theme02/02-politique-retention.png)
 
-**Explication :** 90 jours en ligne pour la chasse, puis lecture seule, puis suppression à 1 an. C'est conforme à **PCI DSS 4.0, exigence 10.5.1** (12 mois, dont 3 immédiatement disponibles). La suppression automatique respecte la **Loi 25** : pas de conservation illimitée de renseignements personnels (comptes, adresses IP).
+Les journaux restent consultables 90 jours pour la chasse, passent ensuite en lecture seule, et sont supprimés au bout d'un an. Ce choix vient de PCI DSS 4.0 (exigence 10.5.1), qui demande 12 mois de conservation dont les 3 derniers immédiatement accessibles. La suppression automatique va aussi dans le sens de la Loi 25 : les journaux contiennent des noms de comptes et des adresses IP, qu'on ne doit pas garder indéfiniment.
 
-### Étape 3 : Événement « silencieux »
-**Machine :** `khady-diouf`
+### Étape 3 : Un événement qui ne déclenche rien
+
+Sur l'agent, j'ai simulé l'export manuel d'un fichier de paie, le genre d'action qu'aucune règle ne surveille :
 ```bash
 logger -t paie "Export du fichier salaires_2026.csv par l'utilisateur khady vers 172.22.0.6 (transfert manuel)"
 ```
-**Machine :** serveur Wazuh
+Puis, sur le serveur, j'ai compté où il apparaissait :
 ```bash
 grep -c salaires_2026 /var/ossec/logs/alerts/alerts.json
 grep -c salaires_2026 /var/ossec/logs/archives/archives.json
 ```
-**Sortie :**
 ```
 0
 1
 ```
-**Explication :** l'événement apparaît **0** fois dans les alertes et **1** fois dans les archives. Aucune règle ne lui correspond : sans archivage, cette trace d'exfiltration serait perdue.
+Aucune alerte, mais l'événement est dans les archives. Sans l'étape 1, cette trace aurait tout simplement disparu.
 
-### Étape 4 : Retrouver l'événement dans les archives
-**Où :** *Discover*, modèle d'index `wazuh-archives-*`, requête `agent.name:khady-diouf and full_log:*salaires_2026*`
+### Étape 4 : Le retrouver
+
+Dans *Discover*, sur `wazuh-archives-*`, la requête `agent.name:khady-diouf and full_log:*salaires_2026*` le retrouve avec sa date d'origine :
 
 ![Recherche dans les archives](captures/theme02/03-recherche-archives.png)
 
-**Conclusion :** l'hypothèse est **confirmée**, puisque l'événement est retrouvé avec sa date d'origine. Pour la démonstration devant l'enseignant, il faudra le générer **plusieurs jours à l'avance**, puis le rechercher sur une période de 7 jours.
+L'hypothèse se vérifie. Pour la démonstration en classe, il faudra créer l'événement quelques jours à l'avance et le chercher sur une période de 7 jours, puisque l'énoncé demande un événement ancien.
 
-**Limites :**
-- Les archives multiplient le volume stocké : il faut dimensionner le disque.
-- La lecture seule ne protège pas contre un administrateur malveillant : il faudrait des instantanés (*snapshots*) vers un stockage immuable.
+Deux limites à garder en tête. Les archives prennent beaucoup plus de place que les alertes seules, donc il faut prévoir le disque en conséquence. Et la lecture seule n'empêche pas un administrateur malveillant d'effacer des index : pour ça, il faudrait des snapshots envoyés vers un stockage qu'on ne peut pas modifier.
 
-**Gouvernance :** NIST AU-11 (conservation), AU-6 (revue), RA-10 ; ISO A.8.15.
+Contrôles liés : NIST AU-11, AU-6 et RA-10 ; ISO A.8.15.
 
 ---
 
 ## Thème 3 : Correspondance avec MITRE ATT&CK
 
-**Objectif :** relier les alertes aux techniques ATT&CK, et mesurer la couverture réelle.
+Wazuh rattache beaucoup de ses alertes à des techniques ATT&CK. Je voulais voir comment ce lien est fait, et ce qu'il vaut vraiment.
 
-**Hypothèse de chasse :** *Si l'attaquant utilise **T1136.001 (Create Local Account)** et **T1548.003 (Sudo and Sudo Caching)**, alors nous devrions observer les règles 5902 et 5403 dans `auth.log`, retrouvables par `rule.mitre.id`.*
+> **Hypothèse :** si l'attaquant utilise T1136.001 (Create Local Account) et T1548.003 (Sudo and Sudo Caching), alors nous devrions observer les règles 5902 et 5403 dans `auth.log`, et les retrouver par le champ `rule.mitre.id`.
 
-### Étape 1 : Comment une règle est liée à une technique
-**Machine :** serveur Wazuh
+### Étape 1 : D'où vient le lien entre une règle et une technique
+
+J'ai ouvert la règle 5902 dans les fichiers du serveur :
 ```bash
 grep -A7 'id="5902"' /var/ossec/ruleset/rules/0020-syslog_rules.xml
 ```
-**Sortie :**
 ```xml
   <rule id="5902" level="8">
     <match>^new user|^new account added</match>
@@ -238,17 +233,17 @@ grep -A7 'id="5902"' /var/ossec/ruleset/rules/0020-syslog_rules.xml
 ```
 ![Règle vers technique](captures/theme03/05-regle-vers-technique.png)
 
-**Explication :** grâce à la balise `<mitre>`, Wazuh remplit automatiquement les champs `rule.mitre.id`, `rule.mitre.tactic` et `rule.mitre.technique` de chaque alerte produite par la règle.
+C'est simplement la balise `<mitre>` dans la règle. Quand elle se déclenche, Wazuh remplit les champs `rule.mitre.id`, `rule.mitre.tactic` et `rule.mitre.technique` de l'alerte. On peut faire pareil dans ses propres règles, ce que j'ai fait au thème 5.
 
-### Étape 2 : Simulation avec Atomic Red Team (tests Linux)
-**Machine :** `khady-diouf`
+### Étape 2 : Rejouer deux techniques avec Atomic Red Team
+
+J'ai repris les commandes de deux tests Atomic prévus pour Linux. PowerShell n'est pas installé sur l'agent, alors je les ai tapées directement :
 ```bash
 # Atomic Red Team T1136.001-1 : Create a user account on a Linux system
 useradd -M -N -r -s /bin/bash -c evil_account evil_user && grep evil_user /etc/passwd
 # Atomic Red Team T1548.003-1 : Sudo usage (exécuté par l'utilisatrice khady)
 su khady -c 'echo Khady2026! | sudo -S -p "" cat /etc/sudoers | grep -v ^# | grep -v ^$'   # mot de passe du compte de laboratoire
 ```
-**Sortie :**
 ```
 evil_user:x:999:100:evil_account:/home/evil_user:/bin/bash
 Defaults	env_reset
@@ -262,10 +257,11 @@ root	ALL=(ALL:ALL) ALL
 ```
 ![Tests Atomic Red Team](captures/theme03/01-atomic-tests.png)
 
-**Explication :** ce sont les commandes exactes des tests Atomic, exécutées à la main parce que PowerShell n'est pas installé sur l'agent Linux. Les tests Windows (T1112, T1003.002) sont dans [`config/agent-windows.md`](config/agent-windows.md).
+Les tests Windows (T1112 pour le registre, T1003.002 pour la base SAM) sont décrits dans [`config/agent-windows.md`](config/agent-windows.md).
 
-### Étape 3 : Retrouver les techniques par leur identifiant
-**Où :** *MITRE ATT&CK → Events*, requête `agent.name:khady-diouf and rule.mitre.id:(T1136 or T1548.003)`
+### Étape 3 : Les retrouver par leur identifiant
+
+Dans le module *MITRE ATT&CK → Events*, avec `agent.name:khady-diouf and rule.mitre.id:(T1136 or T1548.003)` :
 
 ![Événements par identifiant ATT&CK](captures/theme03/02-evenements-mitre-id.png)
 
@@ -275,42 +271,45 @@ root	ALL=(ALL:ALL) ALL
 | 2947 User added to group sudo | T1136 | Persistence |
 | 5403 First time user executed sudo | T1548.003 | Privilege Escalation, Defense Evasion |
 
-### Étape 4 : Couverture de la matrice
+### Étape 4 : La couverture sur la matrice
+
 ![Tableau MITRE](captures/theme03/03-tableau-mitre.png)
 ![Matrice ATT&CK](captures/theme03/04-matrice-framework.png)
 
-**Explication :** **6 tactiques** ont des alertes : Credential Access, Lateral Movement, Persistence, Defense Evasion, Privilege Escalation et Initial Access. Les techniques **vérifiées** par une attaque simulée sont T1110.001, T1021.004, T1136, T1110, T1078, T1548.003 et T1562.001.
+Six tactiques ont des alertes : Credential Access, Lateral Movement, Persistence, Defense Evasion, Privilege Escalation et Initial Access. En tout, j'ai pu vérifier sept techniques avec une vraie attaque : T1110.001, T1021.004, T1136, T1110, T1078, T1548.003 et T1562.001.
 
-**Conclusion :** l'hypothèse est **confirmée**. Attention toutefois : une technique *associée* à une règle n'est pas forcément *couverte*. Elle ne l'est que si la source de données est collectée **et** si la détection a été testée. Ici, environ 7 techniques sont vérifiées, sur plus de 600 dans ATT&CK Enterprise. La *Discovery* sous Linux (`whoami`, `id`) n'est pas visible sans auditd.
+L'hypothèse se vérifie, mais ce thème m'a surtout appris à me méfier de la matrice. Qu'une technique soit reliée à une règle ne veut pas dire qu'on la détecte. Il faut aussi que le bon journal soit collecté et que quelqu'un ait testé la détection. Sur plus de 600 techniques dans ATT&CK Enterprise, j'en ai vérifié sept. Par exemple, la reconnaissance sous Linux (`whoami`, `id`) passe complètement inaperçue sans auditd.
 
-**Gouvernance :** NIST RA-10, PM-16, SI-4 ; ISO A.5.7, A.8.16.
+Contrôles liés : NIST RA-10, PM-16 et SI-4 ; ISO A.5.7 et A.8.16.
 
 ---
 
 ## Thème 4 : Renseignement sur les menaces
 
-**Objectif :** transformer un indicateur de compromission (IOC) en détection, et utiliser le renseignement ATT&CK pour orienter la chasse.
+Ce thème consiste à transformer un indicateur de compromission (IOC) en détection, et à se servir de ce qu'on sait sur les groupes d'attaquants pour choisir quoi chercher.
 
-**Hypothèse de chasse :** *Si l'attaquant utilise **T1105 (Ingress Tool Transfer)** pour déposer un fichier malveillant connu, alors nous devrions observer, via le module FIM, un fichier dont le hachage figure dans notre liste d'IOC, dans le dossier de téléchargements.*
+> **Hypothèse :** si l'attaquant utilise T1105 (Ingress Tool Transfer) pour déposer un fichier malveillant connu, alors nous devrions observer, grâce au module FIM, un fichier dont le hachage figure dans notre liste d'IOC dans le dossier de téléchargements.
 
-| Niveau de renseignement | Exemple dans ce laboratoire |
-|---|---|
-| Stratégique (direction) | Profil du groupe G0018 : il vise la finance et l'économie |
-| Tactique (chasseurs) | TTP de G0018, qui orientent les hypothèses |
-| Opérationnel (SOC) | Hachage MD5 dans une liste CDB |
+Le renseignement n'est pas le même selon qui le lit :
 
-### Étape 1 : Liste d'IOC, règle et FIM
-**Machine :** serveur Wazuh
+| Niveau | Pour qui | Exemple dans ce labo |
+|---|---|---|
+| Stratégique | La direction | Le groupe G0018 vise surtout la finance et l'économie |
+| Tactique | Les chasseurs | Les techniques de G0018, qui donnent des pistes de chasse |
+| Opérationnel | Le SOC | Un hachage MD5 dans une liste CDB |
+
+### Étape 1 : La liste d'IOC, la règle et la surveillance du dossier
+
+J'ai mis le hachage dans une liste CDB et déclaré cette liste dans `ossec.conf` :
 ```bash
 cat /var/ossec/etc/lists/ioc-khady-hashes
 grep -n 'ioc-khady' /var/ossec/etc/ossec.conf
 ```
-**Sortie :**
 ```
 44d88612fea8a8f36de82e1278abb02f:EICAR-Test-File (source : eicar.org, fichier de test antivirus)
 280:    <list>etc/lists/ioc-khady-hashes</list>
 ```
-**Règle** (`/var/ossec/etc/rules/local_rules.xml`) :
+J'ai ensuite écrit la règle dans `/var/ossec/etc/rules/local_rules.xml` :
 ```xml
 <rule id="100400" level="13">
   <if_sid>554, 550</if_sid>   <!-- FIM : fichier ajouté / modifié -->
@@ -319,7 +318,7 @@ grep -n 'ioc-khady' /var/ossec/etc/ossec.conf
   <mitre><id>T1105</id></mitre>
 </rule>
 ```
-**Surveillance d'intégrité en temps réel** (`agent.conf`) :
+Enfin, j'ai demandé à l'agent de surveiller en temps réel le dossier de téléchargements (`agent.conf`) :
 ```xml
 <syscheck>
   <directories realtime="yes" check_all="yes">/home/khady/Telechargements</directories>
@@ -327,14 +326,14 @@ grep -n 'ioc-khady' /var/ossec/etc/ossec.conf
 ```
 ![Configuration IOC](captures/theme04/02-config-ioc.png)
 
-**Explication :** on utilise le hachage du **fichier de test EICAR**, un indicateur de test standard et inoffensif. La règle 100400 n'est testée que pour les événements FIM (`if_sid` 554/550). Elle compare le MD5 calculé par l'agent à la liste CDB.
+Pour l'IOC, j'ai pris le fichier de test EICAR. Il est inoffensif, mais tous les antivirus le connaissent, ce qui en fait un bon indicateur de test. La règle ne s'applique qu'aux événements FIM (fichier ajouté ou modifié) et compare le MD5 calculé par l'agent avec ceux de la liste.
 
-### Étape 2 : Téléchargement du fichier
-**Machine :** `khady-diouf`
+### Étape 2 : Le « téléchargement »
+
+L'utilisatrice `khady` reçoit une fausse facture en pièce jointe :
 ```bash
 su khady -c 'cp /tmp/piece_jointe.bin ~/Telechargements/facture_decembre.exe && ls -l ~/Telechargements && md5sum ~/Telechargements/facture_decembre.exe'
 ```
-**Sortie :**
 ```
 total 4
 -rw-rw-r-- 1 khady khady 68 Dec 10 20:49 facture_decembre.exe
@@ -343,36 +342,36 @@ total 4
 ![Téléchargement de la pièce jointe](captures/theme04/01-telechargement-ioc.png)
 
 ### Étape 3 : L'alerte
-**Où :** *Threat Hunting → Events*, requête `agent.name:khady-diouf and rule.id:100400`
+
+Avec `agent.name:khady-diouf and rule.id:100400` dans *Threat Hunting → Events* :
 
 ![Alerte IOC](captures/theme04/03-alerte-ioc.png)
 
-**Explication :** grâce à la surveillance en temps réel, l'alerte de **niveau 13** se déclenche dès que le fichier est copié.
+L'alerte (niveau 13) arrive presque en même temps que la copie du fichier, puisque le dossier est surveillé en temps réel.
 
-### Étape 4 : Établir le profil du groupe G0018 (admin@338)
-**Où :** *MITRE ATT&CK → Intelligence → Groups → G0018*
+### Étape 4 : Le profil du groupe G0018 (admin@338)
+
+Dans *MITRE ATT&CK → Intelligence → Groups*, j'ai ouvert la fiche de G0018 :
 
 ![Profil de G0018](captures/theme04/04-intelligence-G0018.png)
 
-**Explication :** G0018 est un groupe basé en Chine qui cible la finance et l'économie. Il utilise PoisonIvy et des outils intégrés à Windows : `netstat`, `ipconfig`, `systeminfo`, `net`. On en tire une **nouvelle hypothèse** : *s'il est présent, ces outils seraient lancés en rafale par un compte utilisateur* (Sysmon, événement 1).
+C'est un groupe basé en Chine qui s'en prend surtout à la finance et à l'économie. Il utilise le cheval de Troie PoisonIvy, mais aussi des outils déjà présents sur Windows comme `netstat`, `ipconfig`, `systeminfo` et `net`. Ça donne une nouvelle piste : si ce groupe était chez nous, on verrait sans doute ces outils lancés coup sur coup par un compte utilisateur, ce que Sysmon permet de repérer (événement 1).
 
-**Limites :**
-- Une liste CDB est statique : elle se périme, et il faut redémarrer le gestionnaire après chaque mise à jour.
-- Un hachage se situe au bas de la **pyramide de la douleur** : il suffit de modifier un seul octet du fichier pour échapper à la détection.
-- Intégrations possibles : VirusTotal (bloc `<integration>`, limité à 4 requêtes/min en version gratuite) et MISP.
+Cette méthode a ses limites. Une liste CDB ne se met pas à jour toute seule, et il faut redémarrer le gestionnaire à chaque modification. Surtout, un hachage est tout en bas de la pyramide de la douleur : il suffit de changer un octet du fichier pour passer à travers. Pour aller plus loin, on pourrait brancher VirusTotal (limité à 4 requêtes par minute en version gratuite) ou une plateforme comme MISP.
 
-**Gouvernance :** NIST PM-16, SI-5, SI-3, RA-10 ; ISO A.5.7, A.8.7.
+Contrôles liés : NIST PM-16, SI-5, SI-3 et RA-10 ; ISO A.5.7 et A.8.7.
 
 ---
 
 ## Thème 5 : Jeux de règles sur mesure
 
-**Objectif :** traduire une hypothèse de chasse en règle de détection, la tester, et gérer les faux positifs.
+Les règles fournies par Wazuh ne connaissent pas notre environnement. Ici, j'ai écrit mes propres règles pour transformer une hypothèse en détection, puis je les ai testées.
 
-**Hypothèse de chasse :** *Si l'attaquant utilise **T1110.001 (Password Guessing)** contre le compte `khady`, alors nous devrions observer au moins 5 échecs SSH en 2 minutes depuis la même IP, dans `auth.log`.*
+> **Hypothèse :** si l'attaquant utilise T1110.001 (Password Guessing) contre le compte `khady`, alors nous devrions observer au moins 5 échecs SSH en 2 minutes depuis la même IP dans `auth.log`.
 
 ### Étape 1 : Les règles
-**Fichier :** [`config/local_rules.xml`](config/local_rules.xml)
+
+Les trois règles sont dans [`config/local_rules.xml`](config/local_rules.xml) :
 ```xml
 <group name="local,authentication_failed,brute_force,">
   <!-- 1) Échec SSH sur le compte khady (enfant de 5760 : échec sshd) -->
@@ -401,21 +400,11 @@ total 4
 ```
 ![Règles personnalisées](captures/theme05/01-regles-personnalisees.png)
 
-**Explication de la syntaxe :**
+La première règle réagit à chaque échec SSH sur le compte `khady`. Elle est « enfant » de la règle 5760, donc Wazuh ne la teste que si 5760 s'est déjà déclenchée. La deuxième fait la corrélation : avec `frequency="5"` et `timeframe="120"`, elle attend 5 déclenchements de 100500 en deux minutes, venant de la même IP (`same_srcip`). La troisième gère un faux positif que j'ai imaginé : un serveur de supervision qui teste l'accès SSH avec un mot de passe expiré. J'ai utilisé des numéros entre 100000 et 120000, la plage réservée aux règles locales.
 
-| Élément | Rôle |
-|---|---|
-| `level` | Gravité de 0 à 16 (≥ 12 = critique) |
-| `if_sid` | Règle enfant : testée seulement si le parent correspond |
-| `frequency` / `timeframe` / `if_matched_sid` | Corrélation : N événements en T secondes |
-| `same_srcip` | Ne compte que les événements de la même IP |
-| `<user>`, `<srcip>` | Conditions sur les champs décodés |
-| 100000 à 120000 | Plage réservée aux règles locales |
+### Étape 2 : Tester avant de mettre en production
 
-### Étape 2 : Test avec `wazuh-logtest`
-**Machine :** serveur Wazuh. On lance `/var/ossec/bin/wazuh-logtest` et on colle 5 lignes `Failed password for khady from 172.22.0.9`.
-
-**Sortie pour la 5e ligne :**
+L'outil `wazuh-logtest` permet d'essayer une règle sans attaque réelle. Je l'ai lancé sur le serveur et j'ai collé cinq lignes `Failed password for khady from 172.22.0.9`. Voici le résultat pour la cinquième :
 ```
 **Phase 2: Completed decoding.
 	name: 'sshd'
@@ -440,10 +429,11 @@ total 4
 
 </details>
 
-**Explication :** les lignes 1 à 4 déclenchent 100500 (niveau 5). La 5e atteint le seuil, ce qui déclenche la corrélation 100501 (niveau 12). La règle est ainsi **validée avant sa mise en production**, sans attaque réelle.
+Les quatre premières lignes donnent 100500. À la cinquième, le seuil est atteint et c'est 100501 qui sort, au niveau 12. C'est exactement ce que je voulais.
 
 ### Étape 3 : Le faux positif
-Les mêmes 5 lignes, mais depuis `172.22.0.50` (le serveur de supervision) :
+
+J'ai recommencé avec les mêmes lignes, mais en provenance de `172.22.0.50`, le serveur de supervision :
 ```
 **Phase 3: Completed filtering (rules).
 	id: '100502'
@@ -461,14 +451,14 @@ Les mêmes 5 lignes, mais depuis `172.22.0.50` (le serveur de supervision) :
 
 </details>
 
-**Explication :** on **abaisse** le niveau au lieu de le ramener à 0. L'événement reste enregistré, sans pour autant mobiliser l'analyste. Mettre `level="0"` créerait un **angle mort** : un attaquant qui prendrait le contrôle du serveur de supervision deviendrait invisible.
+J'ai choisi de baisser le niveau à 4 plutôt que de le mettre à 0. L'alerte reste dans les journaux, mais elle ne dérange plus l'analyste. Avec un niveau 0, elle disparaîtrait complètement, et si quelqu'un prenait un jour le contrôle de ce serveur, ses tentatives passeraient inaperçues.
 
-### Étape 4 : Attaque en direct
-**Machine :** `attaquant`
+### Étape 4 : L'attaque en vrai
+
+Depuis la machine `attaquant` :
 ```bash
 for i in $(seq 1 6); do sshpass -p "Devine$i" ssh -o StrictHostKeyChecking=no -o ConnectTimeout=3 khady@khady-diouf true; done
 ```
-**Sortie :**
 ```
 Permission denied, please try again.
 (… 6 fois)
@@ -476,37 +466,35 @@ Permission denied, please try again.
 ![Attaque en direct](captures/theme05/04-attaque-en-direct.png)
 
 ### Étape 5 : L'alerte
-**Où :** *Threat Hunting → Events*, requête `agent.name:khady-diouf and rule.id:(100500 or 100501)`
+
+Dans *Threat Hunting → Events*, avec `agent.name:khady-diouf and rule.id:(100500 or 100501)` :
 
 ![Alerte de force brute](captures/theme05/05-alerte-force-brute.png)
 
-**Explication :**
-- échecs 1 à 4 : **4 alertes 100500** (niveau 5) ;
-- 5e échec : la corrélation produit **1 alerte 100501** (niveau 12), avec l'IP de l'attaquant (172.22.0.6) ;
-- 6e échec : de nouveau 100500, car le compteur repart de zéro.
+Les quatre premiers échecs donnent chacun une alerte 100500. Au cinquième, la corrélation se déclenche et on obtient une alerte 100501 de niveau 12 avec l'IP de l'attaquant, 172.22.0.6. Le sixième redonne une 100500, car le compteur est reparti à zéro. L'hypothèse se vérifie.
 
-**Conclusion :** l'hypothèse est **confirmée**.
+### Ce que j'en retiens sur les faux positifs
 
-### Réduire les faux positifs sans créer d'angles morts
-- **Préciser** plutôt que désactiver : condition sur l'IP, le compte ou le seuil.
-- **Abaisser** plutôt que mettre à 0 (règle 100502).
-- **Documenter** chaque exception (qui, pourquoi, date de revue).
-- **Retester toutes les règles après chaque ajout.** Wazuh teste les règles enfants **par niveau décroissant**. Une nouvelle règle de niveau plus élevé, enfant du même parent (5760), peut donc « voler » les événements à 100500 et désactiver la corrélation. Nous l'avons constaté dans ce laboratoire en ajoutant une règle d'IOC.
+Il vaut mieux préciser une règle (une IP, un compte, un seuil) que la désactiver, et baisser un niveau plutôt que le mettre à 0. Chaque exception devrait aussi être notée quelque part, avec la raison et une date pour la revoir.
+
+J'ai aussi appris quelque chose à mes dépens pendant ce labo. Wazuh teste les règles enfants de la plus grave à la moins grave. Quand j'ai ajouté plus tard une règle d'IOC de niveau plus élevé, elle aussi enfant de 5760, elle a « pris » les événements avant 100500, et la corrélation ne se déclenchait plus. Depuis, je reteste toutes mes règles après chaque ajout.
 
 ### Tester et versionner
+
 ```bash
 cd /var/ossec/etc && git init && git add rules/local_rules.xml lists/ && git commit -m "Thème 5 : force brute ciblée"
 /var/ossec/bin/wazuh-analysisd -t     # valide la syntaxe avant le redémarrage
 /var/ossec/bin/wazuh-logtest          # teste les règles avec de vraies lignes de journal
 ```
+Garder les règles dans Git permet de savoir qui a changé quoi, et de revenir en arrière si une modification casse une détection.
 
-**Gouvernance :** NIST AC-7, SI-4, AU-6, CM-3 ; ISO A.8.16, A.8.32.
+Contrôles liés : NIST AC-7, SI-4, AU-6 et CM-3 ; ISO A.8.16 et A.8.32.
 
 ---
 
 ## Fichiers de configuration
 
-| Fichier | Emplacement sur le serveur ou l'agent | Thèmes |
+| Fichier | Où il va | Thèmes |
 |---|---|---|
 | [`config/agent.conf`](config/agent.conf) | `/var/ossec/etc/shared/default/agent.conf` | 1, 2, 4, 5 |
 | [`config/local_rules.xml`](config/local_rules.xml) | `/var/ossec/etc/rules/local_rules.xml` | 4, 5 |
@@ -515,7 +503,7 @@ cd /var/ossec/etc && git init && git add rules/local_rules.xml lists/ && git com
 | [`config/agent-windows.md`](config/agent-windows.md) | Agent Windows (Sysmon, PowerShell, Atomic Red Team) | 1, 3 |
 | [`config/conteneur-agent/`](config/conteneur-agent/) | Image Docker de l'agent `khady-diouf` | Tous |
 
-Modifications dans `/var/ossec/etc/ossec.conf` (serveur) :
+Dans `/var/ossec/etc/ossec.conf`, sur le serveur, j'ai modifié ceci :
 ```xml
 <global>
   <logall>yes</logall>                <!-- Thème 2 -->
@@ -525,17 +513,17 @@ Modifications dans `/var/ossec/etc/ossec.conf` (serveur) :
   <list>etc/lists/ioc-khady-hashes</list>   <!-- Thème 4 -->
 </ruleset>
 ```
-Et dans `/etc/filebeat/filebeat.yml` : `archives: enabled: true` (thème 2).
+Et dans `/etc/filebeat/filebeat.yml`, j'ai mis `archives: enabled: true` pour le thème 2.
 
 ---
 
 ## Références
 
+International Organization for Standardization. (2022). *Information security, cybersecurity and privacy protection. Information security management systems. Requirements* (ISO/IEC 27001:2022).
+
 MITRE Corporation. (2024). *MITRE ATT&CK Enterprise matrix*. https://attack.mitre.org/
 
 National Institute of Standards and Technology. (2020). *Security and privacy controls for information systems and organizations* (NIST Special Publication 800-53, Rev. 5). https://doi.org/10.6028/NIST.SP.800-53r5
-
-International Organization for Standardization. (2022). *Information security, cybersecurity and privacy protection. Information security management systems. Requirements* (ISO/IEC 27001:2022).
 
 PCI Security Standards Council. (2022). *Payment Card Industry Data Security Standard* (version 4.0).
 
@@ -543,4 +531,4 @@ Red Canary. (s.d.). *Atomic Red Team* [Logiciel]. GitHub. https://github.com/red
 
 Wazuh Inc. (s.d.). *Wazuh documentation*. https://documentation.wazuh.com/current/
 
-> Laboratoire réalisé à des fins pédagogiques, dans un environnement isolé. Les mots de passe et adresses IP sont propres au laboratoire.
+> Ce laboratoire a été fait à des fins pédagogiques, dans un environnement isolé. Les mots de passe et les adresses IP n'existent que dans le labo.
