@@ -1,0 +1,14 @@
+{
+  "policy": {
+    "description": "Rétention Wazuh — Khady Diouf : 90 jours en ligne (chasse), puis lecture seule, suppression à 365 jours (PCI DSS 10.5.1 : 12 mois dont 3 immédiatement disponibles)",
+    "default_state": "chaud",
+    "states": [
+      { "name": "chaud", "actions": [],
+        "transitions": [ { "state_name": "tiede", "conditions": { "min_index_age": "90d" } } ] },
+      { "name": "tiede", "actions": [ { "read_only": {} } ],
+        "transitions": [ { "state_name": "suppression", "conditions": { "min_index_age": "365d" } } ] },
+      { "name": "suppression", "actions": [ { "delete": {} } ], "transitions": [] }
+    ],
+    "ism_template": [ { "index_patterns": ["wazuh-alerts-*", "wazuh-archives-*"], "priority": 100 } ]
+  }
+}

@@ -1,0 +1,45 @@
+<!-- Règles locales — Laboratoire de Khady Diouf (420-SUR-OS, automne 2026)
+     Emplacement : /var/ossec/etc/rules/local_rules.xml
+     Plage d'identifiants réservée aux règles locales : 100000-120000 -->
+
+<!-- ===================== Thème 4 : renseignement (IOC) ===================== -->
+<group name="local,threat_intel,ioc,">
+  <!-- 554 = fichier ajouté, 550 = fichier modifié (module FIM / syscheck) -->
+  <rule id="100400" level="13">
+    <if_sid>554, 550</if_sid>
+    <list field="md5" lookup="match_key">etc/lists/ioc-khady-hashes</list>
+    <description>Thème 4 — IOC : fichier dont le hachage MD5 est connu comme malveillant : $(file)</description>
+    <mitre>
+      <id>T1105</id>  <!-- Ingress Tool Transfer -->
+    </mitre>
+  </rule>
+</group>
+
+<!-- ===================== Thème 5 : règles sur mesure ===================== -->
+<group name="local,authentication_failed,brute_force,">
+  <!-- 1) Échec SSH visant le compte "khady" (enfant de 5760 : sshd authentication failed) -->
+  <rule id="100500" level="5">
+    <if_sid>5760</if_sid>
+    <user>^khady$</user>
+    <description>Thème 5 — Échec d'authentification SSH sur le compte khady depuis $(srcip)</description>
+    <mitre><id>T1110.001</id></mitre>
+  </rule>
+
+  <!-- 2) Corrélation : 5 échecs en 120 s, même IP source -> force brute ciblée -->
+  <rule id="100501" level="12" frequency="5" timeframe="120">
+    <if_matched_sid>100500</if_matched_sid>
+    <same_srcip />
+    <description>Thème 5 — Force brute SSH ciblant le compte khady depuis $(srcip) (5 échecs / 2 min)</description>
+    <mitre><id>T1110.001</id></mitre>
+    <group>pci_dss_10.2.4,pci_dss_11.4,nist_800_53_AC.7,nist_800_53_SI.4,</group>
+  </rule>
+
+  <!-- 3) Faux positif documenté : le serveur de supervision 172.22.0.50 vérifie l'accès SSH
+          avec un mot de passe expiré. On ABAISSE le niveau (on ne met pas 0), pour garder la
+          trace sans réveiller l'analyste : pas d'angle mort complet. -->
+  <rule id="100502" level="4">
+    <if_sid>100501</if_sid>
+    <srcip>172.22.0.50</srcip>
+    <description>Thème 5 — Échecs SSH répétés du serveur de supervision (faux positif connu, à corriger)</description>
+  </rule>
+</group>
